@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "upload": {
+      "command": "C:\\Users\\Santi\\Desktop\\mcp_upload_rag\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-u",
+        "C:\\Users\\Santi\\Desktop\\mcp_upload_rag\\upload_pdf.py"
+      ]
+    },
+    "mongodb": {
+      "command": "npx.cmd",
+      "args": [
+        "-y",
+        "@mongodb-js/mongodb-mcp-server",
+        "--connectionString",
+        "mongodb+srv://MIADMIN:MIPASSWORD@clusterragtest.c5qpduk.mongodb.net/?appName=ClusterRagTest"
+      ]
+    }
+  }
+}

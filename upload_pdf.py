@@ -1,99 +1,77 @@
+import os
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+
 from mcp.server.fastmcp import FastMCP
 import pdfplumber
 from dotenv import load_dotenv
-from pymongo import MongoClient
-from openai import OpenAI
-from sentence_transformers import SentenceTransformer
 import sys
 import certifi
-import os
 
-load_dotenv()  # Carga el .env automáticamente
+load_dotenv()
 
-# Initialize FastMCP server
 mcp = FastMCP("upload")
-
 
 # =========================
 # 🔐 CONFIG
 # =========================
-
 MONGO_URI = os.getenv("MONGO_URI")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-
 DB_NAME = "sample_mflix"
 COLLECTION_NAME = "Volkswagen"
-VECTOR_INDEX_NAME = "vector_index"
+
+# Variables globales, se inicializan lazy
+_embedding_model = None
+_collection = None
 
 
-try:
-    embedding_model = SentenceTransformer(
-        "all-MiniLM-L6-v2"
-    )  # Modelo de embeddings local
-    print("✅ Modelo de embeddings cargado correctamente")
-except Exception as e:
-    print(f"❌ Error al cargar el modelo de embeddings: {e}")
-    sys.exit(1)
+def get_embedding_model():
+    global _embedding_model
+    if _embedding_model is None:
+        from sentence_transformers import SentenceTransformer
+        _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+        print("✅ Modelo de embeddings cargado", file=sys.stderr)
+    return _embedding_model
 
-try:
-    mongo_client = MongoClient(
-        MONGO_URI,
-        serverSelectionTimeoutMS=5000,
-        tls=True,
-        tlsCAFile=certifi.where(),
-    )
-    db = mongo_client[DB_NAME]
-    collection = db[COLLECTION_NAME]
-    print("✅ Conexión a MongoDB exitosa")
-except Exception as e:
-    print(f"❌ Error al conectar con MongoDB: {e}")
-    sys.exit(1)
 
-try:
-    groq_client = OpenAI(
-        api_key=GROQ_API_KEY,
-        base_url="https://api.groq.com/openai/v1",
-    )
-    print("✅ Cliente Groq inicializado correctamente")
-except Exception as e:
-    print(f"❌ Error al inicializar el cliente Groq: {e}")
-    sys.exit(1)
+def get_collection():
+    global _collection
+    if _collection is None:
+        from pymongo import MongoClient
+        client = MongoClient(
+            MONGO_URI,
+            serverSelectionTimeoutMS=5000,
+            tls=True,
+            tlsCAFile=certifi.where(),
+        )
+        _collection = client[DB_NAME][COLLECTION_NAME]
+        print("✅ Conexión a MongoDB exitosa", file=sys.stderr)
+    return _collection
 
 
 # =========================
 # 🧹 UTILS
 # =========================
-
-
 def clean(text):
     if not text:
         return ""
     return text.replace("\n", " ").strip()
 
 
-# =========================
-# 🧠 EMBEDDINGS (LOCAL)
-# =========================
-
-
 def get_embedding(text):
     try:
-        return embedding_model.encode(text).tolist()
+        return get_embedding_model().encode(text).tolist()
     except Exception as e:
-        print(f"❌ Error al generar embedding: {e}")
+        print(f"❌ Error al generar embedding: {e}", file=sys.stderr)
         return None
 
 
 # =========================
 # 📄 EXTRAER PDF
 # =========================
-
-
 def extract_documents_from_pdf(path):
     documents = []
 
     if not os.path.exists(path):
-        print(f"❌ El archivo PDF no existe: {path}")
+        print(f"❌ El archivo PDF no existe: {path}", file=sys.stderr)
         return documents
 
     try:
@@ -101,73 +79,77 @@ def extract_documents_from_pdf(path):
             for page_num, page in enumerate(pdf.pages):
                 try:
                     tables = page.extract_tables()
-
                     for table in tables:
                         if not table or len(table) < 2:
                             continue
-
-                        rows = table[1:]
-
-                        for row in rows:
+                        for row in table[1:]:
                             if not row or all(cell is None for cell in row):
                                 continue
-
                             try:
-                                doc = f"""
-                                El concesionario {clean(row[1])} pertenece a {clean(row[0])}.
-                                Está ubicado en {clean(row[2])} en {clean(row[3])}, provincia de {clean(row[4])}.
-                                Teléfono: {clean(row[5])}.
-                                Email: {clean(row[6])}.
-                                """
-                                documents.append(doc.strip())
-
-                            except IndexError as e:
-                                print(
-                                    f"⚠️ Fila con columnas insuficientes en página {page_num + 1}, se omite: {e}"
+                                doc = (
+                                    f"El concesionario {clean(row[1])} pertenece a {clean(row[0])}. "
+                                    f"Está ubicado en {clean(row[2])} en {clean(row[3])}, "
+                                    f"provincia de {clean(row[4])}. "
+                                    f"Teléfono: {clean(row[5])}. "
+                                    f"Email: {clean(row[6])}."
                                 )
-                                continue
-
+                                documents.append(doc)
+                            except IndexError as e:
+                                print(f"⚠️ Fila con columnas insuficientes en página {page_num + 1}: {e}", file=sys.stderr)
                 except Exception as e:
-                    print(f"⚠️ Error procesando página {page_num + 1}: {e}")
-                    continue
-
+                    print(f"⚠️ Error procesando página {page_num + 1}: {e}", file=sys.stderr)
     except Exception as e:
-        print(f"❌ Error al abrir el PDF: {e}")
+        print(f"❌ Error al abrir el PDF: {e}", file=sys.stderr)
         return []
 
-    print(f"📄 {len(documents)} documentos extraídos del PDF")
+    print(f"📄 {len(documents)} documentos extraídos del PDF", file=sys.stderr)
     return documents
 
 
+# =========================
+# 🛠️ TOOL
+# =========================
 @mcp.tool()
 def upload_data(pdf_path: str) -> dict:
+    """
+    Procesa un archivo PDF y lo indexa en MongoDB con embeddings vectoriales para búsqueda semántica.
+
+    Lee el PDF desde la ruta indicada, lo divide en fragmentos de texto, genera un embedding
+    vectorial para cada fragmento y los inserta en la colección de MongoDB en lotes de 50.
+
+    Args:
+        pdf_path: Ruta absoluta o relativa al archivo PDF a procesar.
+
+    Returns:
+        dict con:
+            - inserted (int): cantidad de fragmentos insertados exitosamente.
+            - errors (int): cantidad de fragmentos que fallaron al generar el embedding.
+            - message (str): presente solo si el PDF no contiene documentos extraíbles.
+    """
+    
     documents = extract_documents_from_pdf(pdf_path)
 
     if not documents:
-        print("⚠️ No hay documentos para cargar")
-        return {}
+        return {"inserted": 0, "errors": 0, "message": "No hay documentos para cargar"}
 
+    collection = get_collection()
     docs_to_insert = []
     total_inserted = 0
     errors = 0
 
     for i, doc in enumerate(documents):
         embedding = get_embedding(doc)
-
         if embedding is None:
-            print(f"⚠️ Se omite documento {i} por fallo en embedding")
             errors += 1
             continue
-
         docs_to_insert.append({"_id": f"id{i}", "text": doc, "embedding": embedding})
 
         if len(docs_to_insert) == 50:
             try:
                 collection.insert_many(docs_to_insert, ordered=False)
                 total_inserted += len(docs_to_insert)
-                print(f"📦 {total_inserted} documentos insertados hasta ahora...")
             except Exception as e:
-                print(f"❌ Error al insertar batch en MongoDB: {e}")
+                print(f"❌ Error al insertar batch: {e}", file=sys.stderr)
             docs_to_insert = []
 
     if docs_to_insert:
@@ -175,18 +157,10 @@ def upload_data(pdf_path: str) -> dict:
             collection.insert_many(docs_to_insert, ordered=False)
             total_inserted += len(docs_to_insert)
         except Exception as e:
-            print(f"❌ Error al insertar el último batch en MongoDB: {e}")
+            print(f"❌ Error al insertar último batch: {e}", file=sys.stderr)
 
-    print(
-        f"✅ Carga finalizada: {total_inserted} insertados, {errors} omitidos por errores"
-    )
-    
-    return {
-    "inserted": total_inserted,
-    "errors": errors
-}
+    return {"inserted": total_inserted, "errors": errors}
 
 
 if __name__ == "__main__":
-    # Initialize and run the server
     mcp.run(transport="stdio")

@@ -11,3 +11,7 @@ node_modules/
 .venv
 .env
 venv/
+
+uv.lock
+
+server_config.json

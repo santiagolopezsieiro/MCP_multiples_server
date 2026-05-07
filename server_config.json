@@ -2,9 +2,14 @@
   "mcpServers": {
     "upload": {
       "command": "C:\\Users\\Santi\\Desktop\\mcp_upload_rag\\.venv\\Scripts\\python.exe",
+      "args": ["-u", "C:\\Users\\Santi\\Desktop\\mcp_upload_rag\\upload_pdf.py"]
+    },
+    "mongodb": {
+      "command": "C:\\nvm4w\\nodejs\\npx.cmd",
       "args": [
-        "-u",
-        "C:\\Users\\Santi\\Desktop\\mcp_upload_rag\\upload_pdf.py"
+        "mongodb-mcp-server",
+        "--connectionString",
+        "mongodb+srv://admin:Elgordobello2025@clusterragtest.c5qpduk.mongodb.net/?appName=ClusterRagTest"
       ]
     }
   }

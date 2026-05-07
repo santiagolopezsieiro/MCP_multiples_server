@@ -18,7 +18,8 @@ class MCP_ChatBot:
         self.anthropic = Anthropic()
         self.available_tools = []
         self.sessions = {}
-
+        
+        
     async def connect_to_server(self, server_name, server_config):
         try:
             server_params = StdioServerParameters(**server_config)
@@ -32,16 +33,11 @@ class MCP_ChatBot:
                 ClientSession(read, write)
             )
 
-            await session.initialize()
-
-            # 🔥 pequeño delay para evitar problemas de timing
-            await asyncio.sleep(0.5)
+            await asyncio.wait_for(session.initialize(), timeout=60.0)
+            await asyncio.sleep(1.0)  # También subí este sleep
 
             print(f"[CONNECTED] {server_name}")
 
-            # =========================
-            # TOOLS (puede fallar)
-            # =========================
             try:
                 response = await session.list_tools()
                 for tool in response.tools:
@@ -53,13 +49,16 @@ class MCP_ChatBot:
                             "input_schema": tool.inputSchema,
                         }
                     )
-            except (
-                Exception
-            ) as e:  # esto lo agregamos para evitar que falle toda la conexión si el servidor no soporta tools o falla en esta instancia
+            except Exception as e:
                 print(f"[{server_name}] no tools ({e})")
 
+        except asyncio.TimeoutError:
+            print(f"[FAILED] {server_name} -> Timeout")
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             print(f"[FAILED] {server_name} -> {e}")
+
 
 
     async def connect_to_servers(self):
