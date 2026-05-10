@@ -76,31 +76,6 @@ class MCP_ChatBot:
             raise
 
 
-    async def get_resource(self, resource_uri):
-        session = self.sessions.get(resource_uri)
-
-        if not session and resource_uri.startswith("papers://"):
-            for uri, sess in self.sessions.items():
-                if uri.startswith("papers://"):
-                    session = sess
-                    break
-
-        if not session:
-            print(f"Resource '{resource_uri}' not found.")
-            return
-
-        try:
-            result = await session.read_resource(uri=resource_uri)
-            if result and result.contents:
-                print(f"\nResource: {resource_uri}")
-                print("Content:")
-                print(result.contents[0].text)
-            else:
-                print("No content available.")
-        except Exception as e:
-            print(f"Error: {e}")
-
-
     async def process_query(self, query):
         messages = [{"role": "user", "content": query}]
 

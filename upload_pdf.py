@@ -16,7 +16,8 @@ mcp = FastMCP("upload")
 # =========================
 MONGO_URI = os.getenv("MONGO_URI")
 DB_NAME = "sample_mflix"
-COLLECTION_NAME = "Volkswagen"
+# COLLECTION_NAME = "Volkswagen"
+COLLECTION_NAME = "MT535"
 
 # Variables globales, se inicializan lazy
 _embedding_model = None
@@ -65,7 +66,7 @@ def get_embedding(text):
 
 
 # =========================
-# 📄 EXTRAER PDF
+# 📄 EXTRAER PDF (TABLA y se convierte a TEXTO)
 # =========================
 def extract_documents_from_pdf(path):
     documents = []
@@ -105,12 +106,38 @@ def extract_documents_from_pdf(path):
     print(f"📄 {len(documents)} documentos extraídos del PDF", file=sys.stderr)
     return documents
 
+# =========================
+# 📄 EXTRAER PDF (SOLO TEXTO)
+# =========================
+def extract_documents(path):
+    documents = []
+
+    if not os.path.exists(path):
+        print(f"❌ El archivo PDF no existe: {path}", file=sys.stderr)
+        return documents
+
+    try:
+        with pdfplumber.open(path) as pdf:
+            for page_num, page in enumerate(pdf.pages):
+                try:
+                    text = clean(page.extract_text())
+                    if text:
+                        documents.append(text)
+                except Exception as e:
+                    print(f"⚠️ Error procesando página {page_num + 1}: {e}", file=sys.stderr)
+    except Exception as e:
+        print(f"❌ Error al abrir el PDF: {e}", file=sys.stderr)
+        return []
+
+    print(f"📄 {len(documents)} documentos extraídos del PDF", file=sys.stderr)
+    return documents
+
 
 # =========================
 # 🛠️ TOOL
 # =========================
 @mcp.tool()
-def upload_data(pdf_path: str) -> dict:
+def upload_data(pdf_path: str, fromTable: bool) -> dict:
     """
     Procesa un archivo PDF y lo indexa en MongoDB con embeddings vectoriales para búsqueda semántica.
 
@@ -119,6 +146,7 @@ def upload_data(pdf_path: str) -> dict:
 
     Args:
         pdf_path: Ruta absoluta o relativa al archivo PDF a procesar.
+        fromTable: Bandera para indicar si se deben extraer documentos de tablas.
 
     Returns:
         dict con:
@@ -127,8 +155,10 @@ def upload_data(pdf_path: str) -> dict:
             - message (str): presente solo si el PDF no contiene documentos extraíbles.
     """
     
-    documents = extract_documents_from_pdf(pdf_path)
-
+    if fromTable:
+        documents = extract_documents_from_pdf(pdf_path)
+    else:
+        documents = extract_documents(pdf_path)
     if not documents:
         return {"inserted": 0, "errors": 0, "message": "No hay documentos para cargar"}
 
