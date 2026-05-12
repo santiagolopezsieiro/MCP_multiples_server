@@ -1,11 +1,31 @@
 import os
-os.environ["TRANSFORMERS_OFFLINE"] = "1"
+import sys
+
+sys.stderr = open(os.devnull, "w")
+
+# os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
 from mcp.server.fastmcp import FastMCP
 import pdfplumber
 from dotenv import load_dotenv
-import sys
 import certifi
+
+
+_log_file = None
+try:
+    _log_file = open("upload_pdf_debug.log", "a", encoding="utf-8")
+except Exception:
+    pass
+
+# Esta funcion sirve para loggear mensajes de debug en un archivo, evitando que se mezclen con la comunicación JSON-RPC por stdout.
+def log(msg):
+    try:
+        if _log_file:
+            _log_file.write(f"{msg}\n")
+            _log_file.flush()
+    except Exception:
+        pass
+
 
 load_dotenv()
 
@@ -16,7 +36,6 @@ mcp = FastMCP("upload")
 # =========================
 MONGO_URI = os.getenv("MONGO_URI")
 DB_NAME = "sample_mflix"
-# COLLECTION_NAME = "Volkswagen"
 COLLECTION_NAME = "MT535"
 
 # Variables globales, se inicializan lazy
@@ -28,8 +47,9 @@ def get_embedding_model():
     global _embedding_model
     if _embedding_model is None:
         from sentence_transformers import SentenceTransformer
+
         _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-        print("✅ Modelo de embeddings cargado", file=sys.stderr)
+        log("✅ Modelo de embeddings cargado")
     return _embedding_model
 
 
@@ -37,6 +57,7 @@ def get_collection():
     global _collection
     if _collection is None:
         from pymongo import MongoClient
+
         client = MongoClient(
             MONGO_URI,
             serverSelectionTimeoutMS=5000,
@@ -44,7 +65,7 @@ def get_collection():
             tlsCAFile=certifi.where(),
         )
         _collection = client[DB_NAME][COLLECTION_NAME]
-        print("✅ Conexión a MongoDB exitosa", file=sys.stderr)
+        log("✅ Conexión a MongoDB exitosa")
     return _collection
 
 
@@ -59,20 +80,25 @@ def clean(text):
 
 def get_embedding(text):
     try:
-        return get_embedding_model().encode(text).tolist()
+        log("⏳ get_embedding: obteniendo modelo...")
+        model = get_embedding_model()
+        log("⏳ get_embedding: encodeando...")
+        emb = model.encode(text)
+        log("⏳ get_embedding: convirtiendo a lista...")
+        return emb.tolist()
     except Exception as e:
-        print(f"❌ Error al generar embedding: {e}", file=sys.stderr)
+        log(f"❌ Error al generar embedding: {e}")
         return None
 
 
 # =========================
-# 📄 EXTRAER PDF (TABLA y se convierte a TEXTO)
+# 📄 EXTRAER PDF (TABLA y se convierte a texto)
 # =========================
 def extract_documents_from_pdf(path):
     documents = []
 
     if not os.path.exists(path):
-        print(f"❌ El archivo PDF no existe: {path}", file=sys.stderr)
+        log(f"❌ El archivo PDF no existe: {path}")
         return documents
 
     try:
@@ -96,24 +122,24 @@ def extract_documents_from_pdf(path):
                                 )
                                 documents.append(doc)
                             except IndexError as e:
-                                print(f"⚠️ Fila con columnas insuficientes en página {page_num + 1}: {e}", file=sys.stderr)
+                                log(
+                                    f"⚠️ Fila con columnas insuficientes en página {page_num + 1}: {e}"
+                                )
                 except Exception as e:
-                    print(f"⚠️ Error procesando página {page_num + 1}: {e}", file=sys.stderr)
+                    log(f"⚠️ Error procesando página {page_num + 1}: {e}")
     except Exception as e:
-        print(f"❌ Error al abrir el PDF: {e}", file=sys.stderr)
+        log(f"❌ Error al abrir el PDF: {e}")
         return []
 
-    print(f"📄 {len(documents)} documentos extraídos del PDF", file=sys.stderr)
+    log(f"📄 {len(documents)} documentos extraídos del PDF")
     return documents
 
-# =========================
-# 📄 EXTRAER PDF (SOLO TEXTO)
-# =========================
+
 def extract_documents(path):
     documents = []
 
     if not os.path.exists(path):
-        print(f"❌ El archivo PDF no existe: {path}", file=sys.stderr)
+        log(f"❌ El archivo PDF no existe: {path}")
         return documents
 
     try:
@@ -124,12 +150,12 @@ def extract_documents(path):
                     if text:
                         documents.append(text)
                 except Exception as e:
-                    print(f"⚠️ Error procesando página {page_num + 1}: {e}", file=sys.stderr)
+                    log(f"⚠️ Error procesando página {page_num + 1}: {e}")
     except Exception as e:
-        print(f"❌ Error al abrir el PDF: {e}", file=sys.stderr)
+        log(f"❌ Error al abrir el PDF: {e}")
         return []
 
-    print(f"📄 {len(documents)} documentos extraídos del PDF", file=sys.stderr)
+    log(f"📄 {len(documents)} documentos extraídos del PDF")
     return documents
 
 
@@ -154,43 +180,187 @@ def upload_data(pdf_path: str, fromTable: bool) -> dict:
             - errors (int): cantidad de fragmentos que fallaron al generar el embedding.
             - message (str): presente solo si el PDF no contiene documentos extraíbles.
     """
-    
-    if fromTable:
-        documents = extract_documents_from_pdf(pdf_path)
-    else:
-        documents = extract_documents(pdf_path)
-    if not documents:
-        return {"inserted": 0, "errors": 0, "message": "No hay documentos para cargar"}
+    try:
+        if fromTable:
+            documents = extract_documents_from_pdf(pdf_path)
+        else:
+            documents = extract_documents(pdf_path)
+        if not documents:
+            return {
+                "inserted": 0,
+                "errors": 0,
+                "message": "No hay documentos para cargar",
+            }
 
-    collection = get_collection()
-    docs_to_insert = []
-    total_inserted = 0
-    errors = 0
+        collection = get_collection()
+        docs_to_insert = []
+        total_inserted = 0
+        errors = 0
 
-    for i, doc in enumerate(documents):
-        embedding = get_embedding(doc)
-        if embedding is None:
-            errors += 1
-            continue
-        docs_to_insert.append({"_id": f"id{i}", "text": doc, "embedding": embedding})
+        log(f"⏳ Iniciando loop de embeddings ({len(documents)} docs)...")
+        for i, doc in enumerate(documents):
+            embedding = get_embedding(doc)
+            if embedding is None:
+                errors += 1
+                continue
+            docs_to_insert.append(
+                {"_id": f"id{i}", "text": doc, "embedding": embedding}
+            )
 
-        if len(docs_to_insert) == 50:
+            if len(docs_to_insert) == 50:
+                log(f"⏳ Insertando batch de 50...")
+                try:
+                    collection.insert_many(docs_to_insert, ordered=False)
+                    total_inserted += len(docs_to_insert)
+                    log(f"✅ Batch insertado OK")
+                except Exception as e:
+                    log(f"❌ Error al insertar batch: {e}")
+                docs_to_insert = []
+
+        if docs_to_insert:
+            log(f"⏳ Insertando batch final de {len(docs_to_insert)}...")
             try:
                 collection.insert_many(docs_to_insert, ordered=False)
                 total_inserted += len(docs_to_insert)
+                log(f"✅ Batch final insertado OK")
             except Exception as e:
-                print(f"❌ Error al insertar batch: {e}", file=sys.stderr)
-            docs_to_insert = []
+                log(f"❌ Error al insertar último batch: {e}")
 
-    if docs_to_insert:
-        try:
-            collection.insert_many(docs_to_insert, ordered=False)
-            total_inserted += len(docs_to_insert)
-        except Exception as e:
-            print(f"❌ Error al insertar último batch: {e}", file=sys.stderr)
-
-    return {"inserted": total_inserted, "errors": errors}
+        return {"inserted": total_inserted, "errors": errors}
+    except Exception as e:
+        log(f"❌ Error en upload_data: {e}")
+        return {"inserted": 0, "errors": 0, "message": f"Error interno: {e}"}
 
 
+# =========================
+# 🚀 MAIN - Manual stdio loop (evita bug de asyncio+ProactorEventLoop en Windows)
+# =========================
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    import json
+
+    TOOL_NAME = "upload_data"
+    TOOL_DESC = upload_data.__doc__
+    TOOL_SCHEMA = {
+        "type": "object",
+        "properties": {
+            "pdf_path": {"title": "Pdf Path", "type": "string"},
+            "fromTable": {"title": "Fromtable", "type": "boolean"},
+        },
+        "required": ["pdf_path", "fromTable"],
+    }
+
+    initialized = False
+
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        msg_id = msg.get("id")
+        method = msg.get("method", "")
+        params = msg.get("params", {})
+
+        if method == "initialize":
+            initialized = True
+            resp = {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {
+                        "experimental": {},
+                        "prompts": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                        "tools": {"listChanged": False},
+                    },
+                    "serverInfo": {"name": "upload", "version": "1.0"},
+                },
+            }
+
+        elif method == "notifications/initialized":
+            continue
+
+        elif method == "notifications/cancelled":
+            continue
+
+        elif method == "tools/list":
+            if not initialized:
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32000, "message": "Server not initialized"},
+                }
+            else:
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "tools": [
+                            {
+                                "name": TOOL_NAME,
+                                "description": TOOL_DESC,
+                                "inputSchema": TOOL_SCHEMA,
+                            }
+                        ]
+                    },
+                }
+
+        elif method == "tools/call":
+            if not initialized:
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32000, "message": "Server not initialized"},
+                }
+            else:
+                try:
+                    name = params.get("name", "")
+                    args = params.get("arguments", {})
+                    if name == TOOL_NAME:
+                        result = upload_data(
+                            args.get("pdf_path", ""),
+                            args.get("fromTable", False),
+                        )
+                        resp = {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "result": {
+                                "content": [
+                                    {"type": "text", "text": json.dumps(result)}
+                                ]
+                            },
+                        }
+                    else:
+                        resp = {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {
+                                "code": -32601,
+                                "message": f"Unknown tool: {name}",
+                            },
+                        }
+                except Exception as e:
+                    log(f"❌ Error en tools/call: {e}")
+                    resp = {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "error": {"code": -32603, "message": str(e)},
+                    }
+
+        else:
+            resp = {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+
+        try:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+        except Exception:
+            break
