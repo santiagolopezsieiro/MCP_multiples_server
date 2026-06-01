@@ -10,7 +10,6 @@ import pdfplumber
 from dotenv import load_dotenv
 import certifi
 
-
 _log_file = None
 try:
     _log_file = open("upload_pdf_debug.log", "a", encoding="utf-8")
@@ -91,50 +90,6 @@ def get_embedding(text):
         return None
 
 
-# =========================
-# 📄 EXTRAER PDF (TABLA y se convierte a texto)
-# =========================
-def extract_documents_from_pdf(path):
-    documents = []
-
-    if not os.path.exists(path):
-        log(f"❌ El archivo PDF no existe: {path}")
-        return documents
-
-    try:
-        with pdfplumber.open(path) as pdf:
-            for page_num, page in enumerate(pdf.pages):
-                try:
-                    tables = page.extract_tables()
-                    for table in tables:
-                        if not table or len(table) < 2:
-                            continue
-                        for row in table[1:]:
-                            if not row or all(cell is None for cell in row):
-                                continue
-                            try:
-                                doc = (
-                                    f"El concesionario {clean(row[1])} pertenece a {clean(row[0])}. "
-                                    f"Está ubicado en {clean(row[2])} en {clean(row[3])}, "
-                                    f"provincia de {clean(row[4])}. "
-                                    f"Teléfono: {clean(row[5])}. "
-                                    f"Email: {clean(row[6])}."
-                                )
-                                documents.append(doc)
-                            except IndexError as e:
-                                log(
-                                    f"⚠️ Fila con columnas insuficientes en página {page_num + 1}: {e}"
-                                )
-                except Exception as e:
-                    log(f"⚠️ Error procesando página {page_num + 1}: {e}")
-    except Exception as e:
-        log(f"❌ Error al abrir el PDF: {e}")
-        return []
-
-    log(f"📄 {len(documents)} documentos extraídos del PDF")
-    return documents
-
-
 def extract_documents(path):
     documents = []
 
@@ -163,7 +118,7 @@ def extract_documents(path):
 # 🛠️ TOOL
 # =========================
 @mcp.tool()
-def upload_data(pdf_path: str, fromTable: bool) -> dict:
+def upload_data(pdf_path: str) -> dict:
     """
     Procesa un archivo PDF y lo indexa en MongoDB con embeddings vectoriales para búsqueda semántica.
 
@@ -172,7 +127,6 @@ def upload_data(pdf_path: str, fromTable: bool) -> dict:
 
     Args:
         pdf_path: Ruta absoluta o relativa al archivo PDF a procesar.
-        fromTable: Bandera para indicar si se deben extraer documentos de tablas.
 
     Returns:
         dict con:
@@ -181,10 +135,7 @@ def upload_data(pdf_path: str, fromTable: bool) -> dict:
             - message (str): presente solo si el PDF no contiene documentos extraíbles.
     """
     try:
-        if fromTable:
-            documents = extract_documents_from_pdf(pdf_path)
-        else:
-            documents = extract_documents(pdf_path)
+        documents = extract_documents(pdf_path)
         if not documents:
             return {
                 "inserted": 0,
@@ -238,18 +189,87 @@ def upload_data(pdf_path: str, fromTable: bool) -> dict:
 if __name__ == "__main__":
     import json
 
-    TOOL_NAME = "upload_data"
-    TOOL_DESC = upload_data.__doc__
-    TOOL_SCHEMA = {
-        "type": "object",
-        "properties": {
-            "pdf_path": {"title": "Pdf Path", "type": "string"},
-            "fromTable": {"title": "Fromtable", "type": "boolean"},
-        },
-        "required": ["pdf_path", "fromTable"],
+    # ── Helpers de respuesta ─────────────────────────────────────────────────
+    def ok(msg_id, result):
+        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+    def err(msg_id, code, message):
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "error": {"code": code, "message": message},
+        }
+
+    # ── Registro de tools (extensible: agregar funciones acá) ────────────────
+    TOOLS = {
+        "upload_data": {
+            "fn": upload_data,
+            "description": upload_data.__doc__,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pdf_path": {"title": "Pdf Path", "type": "string"},
+                },
+                "required": ["pdf_path"],
+            },
+        }
     }
 
-    initialized = False
+    SERVER_INFO = {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {
+            "experimental": {},
+            "prompts": {"listChanged": False},
+            "resources": {"subscribe": False, "listChanged": False},
+            "tools": {"listChanged": False},
+        },
+        "serverInfo": {"name": "upload", "version": "1.0"},
+    }
+
+    # ── Handlers por método ──────────────────────────────────────────────────
+    def handle_initialize(msg_id, params, state):
+        state["initialized"] = True
+        return ok(msg_id, SERVER_INFO)
+
+    def handle_tools_list(msg_id, params, state):
+        tools_payload = [
+            {
+                "name": name,
+                "description": meta["description"],
+                "inputSchema": meta["inputSchema"],
+            }
+            for name, meta in TOOLS.items()
+        ]
+        return ok(msg_id, {"tools": tools_payload})
+
+    def handle_tools_call(msg_id, params, state):
+        name = params.get("name", "")
+        args = params.get("arguments", {})
+
+        if name not in TOOLS:
+            return err(msg_id, -32601, f"Unknown tool: {name}")
+
+        try:
+            result = TOOLS[name]["fn"](**args)
+            return ok(
+                msg_id, {"content": [{"type": "text", "text": json.dumps(result)}]}
+            )
+        except TypeError as e:
+            return err(msg_id, -32602, f"Invalid arguments: {e}")
+        except Exception as e:
+            log(f"❌ Error en tools/call ({name}): {e}")
+            return err(msg_id, -32603, str(e))
+
+    HANDLERS = {
+        "initialize": handle_initialize,
+        "tools/list": handle_tools_list,
+        "tools/call": handle_tools_call,
+    }
+
+    SKIP_METHODS = {"notifications/initialized", "notifications/cancelled"}
+
+    # ── Loop principal ───────────────────────────────────────────────────────
+    state = {"initialized": False}
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -265,99 +285,17 @@ if __name__ == "__main__":
         method = msg.get("method", "")
         params = msg.get("params", {})
 
-        if method == "initialize":
-            initialized = True
-            resp = {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {
-                        "experimental": {},
-                        "prompts": {"listChanged": False},
-                        "resources": {"subscribe": False, "listChanged": False},
-                        "tools": {"listChanged": False},
-                    },
-                    "serverInfo": {"name": "upload", "version": "1.0"},
-                },
-            }
-
-        elif method == "notifications/initialized":
+        if method in SKIP_METHODS:
             continue
 
-        elif method == "notifications/cancelled":
-            continue
+        handler = HANDLERS.get(method)
 
-        elif method == "tools/list":
-            if not initialized:
-                resp = {
-                    "jsonrpc": "2.0",
-                    "id": msg_id,
-                    "error": {"code": -32000, "message": "Server not initialized"},
-                }
-            else:
-                resp = {
-                    "jsonrpc": "2.0",
-                    "id": msg_id,
-                    "result": {
-                        "tools": [
-                            {
-                                "name": TOOL_NAME,
-                                "description": TOOL_DESC,
-                                "inputSchema": TOOL_SCHEMA,
-                            }
-                        ]
-                    },
-                }
-
-        elif method == "tools/call":
-            if not initialized:
-                resp = {
-                    "jsonrpc": "2.0",
-                    "id": msg_id,
-                    "error": {"code": -32000, "message": "Server not initialized"},
-                }
-            else:
-                try:
-                    name = params.get("name", "")
-                    args = params.get("arguments", {})
-                    if name == TOOL_NAME:
-                        result = upload_data(
-                            args.get("pdf_path", ""),
-                            args.get("fromTable", False),
-                        )
-                        resp = {
-                            "jsonrpc": "2.0",
-                            "id": msg_id,
-                            "result": {
-                                "content": [
-                                    {"type": "text", "text": json.dumps(result)}
-                                ]
-                            },
-                        }
-                    else:
-                        resp = {
-                            "jsonrpc": "2.0",
-                            "id": msg_id,
-                            "error": {
-                                "code": -32601,
-                                "message": f"Unknown tool: {name}",
-                            },
-                        }
-                except Exception as e:
-                    log(f"❌ Error en tools/call: {e}")
-                    resp = {
-                        "jsonrpc": "2.0",
-                        "id": msg_id,
-                        "error": {"code": -32603, "message": str(e)},
-                    }
-
+        if handler is None:
+            resp = err(msg_id, -32601, f"Method not found: {method}")
+        elif method != "initialize" and not state["initialized"]:
+            resp = err(msg_id, -32000, "Server not initialized")
         else:
-            resp = {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "error": {"code": -32601, "message": f"Method not found: {method}"},
-            }
+            resp = handler(msg_id, params, state)
 
         try:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")

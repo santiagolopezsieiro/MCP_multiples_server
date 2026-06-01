@@ -10,16 +10,13 @@ import nest_asyncio
 import subprocess
 import sys
 import anyio
-import io
 
 nest_asyncio.apply()
-
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
 load_dotenv()
 
 
-@asynccontextmanager
+@asynccontextmanager  # esto es para poder usar 'async with' en la función popen_stdio_client
 async def popen_stdio_client(server_params):
     """
     Custom stdio client using asyncio.create_subprocess_exec.

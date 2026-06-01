@@ -6,7 +6,8 @@
     "mongodb-mcp-server": "^1.10.0"
   },
   "scripts": {
-    "chatbot": "py mcp_chatbot.py",
-    "activate": "source /c/Users/Santi/Desktop/mcp_upload_rag/.venv/Scripts/activate"
+    "chatbot": "source .venv/Scripts/activate && python mcp_chatbot.py",
+    "activate": "source /c/Users/Santi/Desktop/mcp_upload_rag/.venv/Scripts/activate",
+    "create-venv": "python -m venv .venv"
   }
 }

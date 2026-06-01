@@ -8,6 +8,15 @@
         "utf8",
         "C:\\Users\\Santi\\Desktop\\mcp_upload_rag\\upload_pdf.py"
       ]
+    },
+    "linkedin": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/path/to/linkedin-mcp-server",
+        "run",
+        "linkedin-mcp-server"
+      ]
     }
   }
 }
